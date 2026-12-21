@@ -49,11 +49,36 @@ fn virtual_output(monitors: &[Value]) -> Option<&Value> {
     monitors.iter().find(|m| m["name"] == OUTPUT)
 }
 
+fn layout_is_disjoint(monitors: &[Value]) -> bool {
+    let rectangles: Vec<_> = monitors
+        .iter()
+        .filter(|m| m["mirrorOf"] == "none" && m["disabled"] != true)
+        .map(|m| {
+            let scale = m["scale"].as_f64().unwrap_or(1.0);
+            (
+                m["x"].as_f64().unwrap_or(0.0),
+                m["y"].as_f64().unwrap_or(0.0),
+                m["width"].as_f64().unwrap_or(0.0) / scale,
+                m["height"].as_f64().unwrap_or(0.0) / scale,
+            )
+        })
+        .collect();
+    for (index, &(x, y, w, h)) in rectangles.iter().enumerate() {
+        for &(xx, yy, ww, hh) in &rectangles[index + 1..] {
+            if x < xx + ww && xx < x + w && y < yy + hh && yy < y + h {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn ready(monitors: &[Value]) -> bool {
     let (Some(physical), Some(source)) = (target(monitors), virtual_output(monitors)) else {
         return false;
     };
     source["hardwareDetails"]["backend"] == "headless"
+        && layout_is_disjoint(monitors)
         && source["width"] == 1920
         && source["height"] == 1080
         && source["scale"].as_f64() == Some(1.0)
@@ -128,15 +153,24 @@ fn apply(before: &[Value]) -> Result<()> {
             physical["x"].as_i64().unwrap_or(0) < laptop["x"].as_i64().unwrap_or(0)
         });
     let (vx, lx) = if left { (0, 1920) } else { (1920, 0) };
-    // Register the rule before creating the output, avoiding the default auto scale.
-    eval(&format!(
-        "hl.monitor({{ output = \"{OUTPUT}\", mode = \"1920x1080@60\", position = \"{vx}x0\", scale = 1 }})"
-    ))?;
     if virtual_output(before).is_none() {
+        // Create outside the current desktop: HDMI is still an independent output
+        // at this point, so creating the virtual screen at its final x would overlap.
+        let staging_x = before
+            .iter()
+            .map(|m| {
+                m["x"].as_f64().unwrap_or(0.0)
+                    + m["width"].as_f64().unwrap_or(0.0) / m["scale"].as_f64().unwrap_or(1.0)
+            })
+            .fold(0.0_f64, f64::max)
+            .ceil() as i64;
+        eval(&format!(
+            "hl.monitor({{ output = \"{OUTPUT}\", mode = \"1920x1080@60\", position = \"{staging_x}x0\", scale = 1 }})"
+        ))?;
         hypr(&["output", "create", "headless", OUTPUT])?;
     }
     eval(&format!(
-        "hl.monitor({{ output = \"{CONNECTOR}\", mode = \"1366x768@59.79\", position = \"0x0\", scale = 1, mirror = \"{OUTPUT}\" }}); hl.monitor({{ output = \"eDP-1\", mode = \"preferred\", position = \"{lx}x0\", scale = 1, mirror = \"\" }})"
+        "hl.monitor({{ output = \"{CONNECTOR}\", mode = \"1366x768@59.79\", position = \"auto\", scale = 1, mirror = \"{OUTPUT}\" }}); hl.monitor({{ output = \"eDP-1\", mode = \"preferred\", position = \"{lx}x0\", scale = 1, mirror = \"\" }}); hl.monitor({{ output = \"{OUTPUT}\", mode = \"1920x1080@60\", position = \"{vx}x0\", scale = 1 }})"
     ))?;
     move_workspaces(&workspaces, CONNECTOR, OUTPUT)?;
     if had_focus {
@@ -182,6 +216,18 @@ fn restore(before: &[Value]) -> Result<()> {
         return Err("Refusing to remove a non-headless output".into());
     }
     let workspaces: Vec<Value> = serde_json::from_str(&hypr(&["workspaces", "-j"])?)?;
+    // Move the virtual source away before returning HDMI to the native layout.
+    let staging_x = before
+        .iter()
+        .map(|m| {
+            m["x"].as_f64().unwrap_or(0.0)
+                + m["width"].as_f64().unwrap_or(0.0) / m["scale"].as_f64().unwrap_or(1.0)
+        })
+        .fold(0.0_f64, f64::max)
+        .ceil() as i64;
+    eval(&format!(
+        "hl.monitor({{ output = \"{OUTPUT}\", position = \"{staging_x}x0\" }})"
+    ))?;
     // Detach the mirror BEFORE removing its source (Hyprland teardown requirement).
     eval(&format!(
         "hl.monitor({{ output = \"{CONNECTOR}\", mirror = \"\" }})"
@@ -361,6 +407,16 @@ mod tests {
         monitors.push(json!({"name":"eDP-1", "mirrorOf":"7"}));
         assert!(!ready(&monitors));
         monitors[2]["mirrorOf"] = json!("none");
+        assert!(ready(&monitors));
+    }
+
+    #[test]
+    fn rejects_overlapping_desktops_but_allows_mirrored_coordinates() {
+        let mut monitors = fixture();
+        monitors[1]["mirrorOf"] = json!("none");
+        monitors.push(json!({"name":"eDP-1", "mirrorOf":"none", "width":1920, "height":1080, "x":1366, "y":0, "scale":1.0}));
+        assert!(!ready(&monitors));
+        monitors[2]["x"] = json!(1920);
         assert!(ready(&monitors));
     }
 }

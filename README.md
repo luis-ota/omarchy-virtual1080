@@ -32,6 +32,20 @@ Execute dentro do repositório:
 cargo build --release --locked
 install -Dm755 target/release/monitor-1080 ~/.local/bin/monitor-1080
 install -Dm644 systemd/monitor-1080.service ~/.config/systemd/user/monitor-1080.service
+install -Dm644 hypr/virtual1080.lua ~/.config/hypr/virtual1080.lua
+```
+
+Adicione ao final de `~/.config/hypr/monitors.lua`, depois das suas regras:
+
+```lua
+require("hypr.virtual1080").configure({ external_left = true })
+```
+
+Use `false` se o monitor externo estiver à direita. Esse pequeno fragmento
+de configuração nativa Lua evita sobreposições temporárias durante reloads;
+o controlador permanece em Rust. Depois execute:
+
+```sh
 systemctl --user daemon-reload
 omarchy hyprland monitor internal mirror off
 monitor-1080 on
@@ -44,8 +58,8 @@ O serviço de usuário `monitor-1080.service` reaplica a configuração após
 recarregamentos e conexões. Só ativa para o modelo Acer G185HV na porta
 `HDMI-A-1`, sem exigir um número de série específico.
 O estado ativado/desativado fica em `~/.local/state/monitor-1080/enabled`.
-O arquivo existente `~/.config/hypr/monitors.lua` continua sendo a
-configuração nativa usada ao desativar a tela virtual.
+As regras nativas existentes em `~/.config/hypr/monitors.lua` são usadas
+ao desativar a tela virtual; o fragmento só atua enquanto ela está ativada.
 O lado do notebook é preservado com base nas posições iniciais. O monitor
 virtual recebe seu próprio bloco de workspaces do Omarchy.
 
@@ -72,6 +86,8 @@ O modo `--offline` exige dependências já presentes no cache do Cargo.
 Os testes cobrem a ligação real de espelhamento, resolução lógica, modo
 físico, identificação do monitor e monitores temporariamente adormecidos.
 Também verificam que o notebook permanece independente, sem espelhamento.
+O layout lógico é validado para rejeitar sobreposições. A ativação cria
+a tela virtual fora da área ocupada antes de montar o layout final.
 O teste real precisa ser feito dentro de uma sessão Hyprland.
 
 ### Espelhamento do notebook
